@@ -7,6 +7,24 @@ from pathlib import Path
 DEFAULT_CONFIG = Path(__file__).resolve().parents[1] / "config" / "experiment.json"
 
 
+def add_iti_arguments(parser):
+    group = parser.add_argument_group("ITI settings (override config for this run)")
+    group.add_argument("--iti-distribution", choices=("uniform", "exponential"),
+                       help="Distribution used when generating a new schedule")
+    group.add_argument("--iti-min-s", type=int, help="Minimum ITI in seconds after the first trial")
+    group.add_argument("--iti-max-s", type=int, help="Maximum ITI in seconds after the first trial")
+    group.add_argument("--iti-exponential-scale-s", type=float,
+                       help="Exponential time constant in seconds; smaller values favor shorter ITIs")
+
+
+def apply_iti_arguments(config, args):
+    for name in ("iti_distribution", "iti_min_s", "iti_max_s", "iti_exponential_scale_s"):
+        value = getattr(args, name)
+        if value is not None:
+            config["session"][name] = value
+    validate_config(config)
+
+
 def load_config(path=DEFAULT_CONFIG):
     with Path(path).open(encoding="utf-8") as file:
         config = json.load(file)

@@ -101,12 +101,31 @@ python HEADFIXED_PYTHON.py --simulate --demo --windowed --autostart --exit-when-
 python HEADFIXED_PYTHON.py --port /dev/ttyACM0 --mouse-id mouse01
 ```
 
-**시행표를 따로 만들고 싶을 때만:** 여러 개체에 정확히 같은 시행표를 지정하려면 다음 두 명령을 사용합니다. 첫 줄은 CSV 파일을 만들고, 둘째 줄의 `--schedule`은 그 파일을 읽습니다. 같은 파일 이름이 이미 있으면 덮어쓰지 않고 오류가 납니다. 기본 ITI는 10–20초의 지수분포이며 100회 모두 보상합니다. 같은 설정과 `--seed`를 사용하면 같은 ITI 순서를 재현합니다. 기존 33초 ITI 시행표는 새 범위를 벗어나므로 다시 생성하세요.
+**시행표를 따로 만들고 싶을 때만:** 여러 개체에 정확히 같은 시행표를 지정하려면 다음 두 명령을 사용합니다. 첫 줄은 CSV 파일을 만들고, 둘째 줄의 `--schedule`은 그 파일을 읽습니다. 같은 파일 이름이 이미 있으면 덮어쓰지 않고 오류가 납니다. 기본 도형 설정은 ITI 10–20초 지수분포이며 CS+·CS− 각각 50회입니다. 같은 설정과 `--seed`를 사용하면 같은 ITI 순서를 재현합니다.
 
 ```bash
 python generate_schedule.py --seed 123 --out schedules/today.csv
 python HEADFIXED_PYTHON.py --port /dev/ttyACM0 --mouse-id mouse01 --schedule schedules/today.csv
 ```
+
+실행 명령에서 `--iti-distribution exponential` 또는 `--iti-distribution uniform`으로 ITI 분포를 선택할 수 있습니다. 아래는 30–40초 지수분포와 시간 상수 3초를 적용하는 예입니다. 1초 단위의 절단 지수분포를 사용하며, 짧은 ITI가 더 자주 나옵니다. 첫 trial 전 대기는 `initial_iti_s` 설정값을 사용합니다.
+
+```bash
+DISPLAY=:0 python3 HEADFIXED_PYTHON.py --port /dev/ttyACM0 --mouse-id B67 \
+  --iti-distribution exponential --iti-min-s 30 --iti-max-s 40 \
+  --iti-exponential-scale-s 3 --exit-when-done
+```
+
+이 옵션들은 해당 실행의 설정을 덮어쓰고 `metadata.json`에 저장됩니다. 옵션을 생략한 항목은 설정 파일에서 읽습니다. 준비 후 SSH 터미널에서 `start`를 입력합니다. `generate_schedule.py`도 같은 옵션을 지원합니다.
+
+```bash
+python3 generate_schedule.py --iti-distribution exponential --iti-min-s 30 --iti-max-s 40 \
+  --iti-exponential-scale-s 3 --out schedules/iti30_40.csv
+DISPLAY=:0 python3 HEADFIXED_PYTHON.py --port /dev/ttyACM0 --mouse-id B67 \
+  --schedule schedules/iti30_40.csv --iti-min-s 30 --iti-max-s 40 --exit-when-done
+```
+
+`--schedule`은 CSV에 저장된 ITI를 읽으므로, 분포와 시간 상수는 CSV 생성 명령에서 선택합니다. CSV 실행 명령에서는 `--iti-min-s`와 `--iti-max-s`로 해당 범위를 지정합니다.
 
 `raspberry_pi.py`도 같은 실행 옵션을 받습니다. USB 포트 이름은 장치에 따라 다르며 [Pi 안내](docs/raspberry_pi.md#usb-포트-확인)에서 확인할 수 있습니다.
 

@@ -10,7 +10,8 @@ from pathlib import Path
 
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 
-from .config import DEFAULT_CONFIG, configuration_command, load_config, photometry_command, validate_config
+from .config import (DEFAULT_CONFIG, add_iti_arguments, apply_iti_arguments,
+                     configuration_command, load_config, photometry_command)
 from .recording import SessionLog
 from .schedule import generate_schedule, load_schedule
 from .stimulus import make_gabor, SquareGrating, square_geometry
@@ -353,6 +354,7 @@ def main(argv=None):
     parser.add_argument("--mouse-id", "--mice", dest="mouse_id", default="mouse01")
     parser.add_argument("--outdir", type=Path, default=Path("data"))
     parser.add_argument("--schedule", type=Path)
+    add_iti_arguments(parser)
     parser.add_argument("--task", choices=("1", "2", "pavlovian", "operant"),
                         help="1/pavlovian: timed trial end; 2/operant: wait for post-reward lick. Overrides session.task.")
     parser.add_argument("--simulate", action="store_true", help="Use simulated Arduino; no hardware commands")
@@ -365,6 +367,9 @@ def main(argv=None):
         parser.error("--demo requires --simulate")
     if args.demo and args.schedule:
         parser.error("--demo creates its own schedule; omit --schedule")
+    if args.schedule and (args.iti_distribution is not None or args.iti_exponential_scale_s is not None):
+        parser.error("--schedule reads fixed ITIs from CSV. Choose a distribution in generate_schedule.py "
+                     "when creating that CSV, or omit --schedule to generate a new schedule for this run.")
     board = recording = app = None
     exit_code = 0
     try:
@@ -376,11 +381,16 @@ def main(argv=None):
         if args.demo:
             count = 4 if config["session"].get("cue_protocol") == "square_discrimination" else 3
             config["session"].update(trials=count, initial_iti_s=0, iti_min_s=1, iti_max_s=1)
-        validate_config(config)
+        apply_iti_arguments(config, args)
         if args.schedule:
             rows, seed = load_schedule(args.schedule, config["session"]), None
+            print(f"ITI schedule loaded from {args.schedule}", flush=True)
         else:
             rows, seed = generate_schedule(config["session"])
+            session = config["session"]
+            print(f"ITI {session.get('iti_distribution', 'uniform')}, "
+                  f"{session['iti_min_s']}–{session['iti_max_s']} s; "
+                  f"initial wait {session['initial_iti_s']} s", flush=True)
         recording = SessionLog(args.outdir, args.mouse_id, config, rows, seed, args.simulate)
         if args.simulate:
             from .simulated_board import SimulatedBoard
