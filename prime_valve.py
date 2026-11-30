@@ -39,7 +39,13 @@ class ValveController:
         while b"\n" in self.buffer:
             raw, _, rest = self.buffer.partition(b"\n")
             self.buffer = bytearray(rest)
-            line = raw.decode("ascii").strip()
+            try:
+                line = raw.decode("ascii").strip()
+            except UnicodeDecodeError as error:
+                raise RuntimeError(
+                    f"Arduino 응답에 비ASCII 데이터가 있습니다 (수신 바이트: {raw[:24].hex(' ')}). "
+                    "포트를 사용하는 다른 프로그램, USB 연결, 펌웨어의 115200 baud 설정을 확인하세요."
+                ) from error
             if not line:
                 continue
             fields = line.split(",")
@@ -70,6 +76,10 @@ class ValveController:
         raise TimeoutError(f"No {expected} reply from Arduino")
 
     def prepare(self):
+        # Opening USB resets the Uno. Discard buffered boot data before asking
+        # for fresh READY and valve-capability replies.
+        self.connection.reset_input_buffer()
+        self.buffer.clear()
         self.exchange("HELLO", "READY", 1)
         self.exchange("VALVE_CAPS", "VALVE_CAPS", 1)
 
