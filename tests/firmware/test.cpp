@@ -322,4 +322,18 @@ int main() {
  lick();assert(state==IDLE);assert(has(",SESSION_END,2\n"));assertSafe();
  assert(!has(",ERROR,"));assert(!has(",CUE_TRIGGER_ON,"));assert(!has(",REWARD_TRIGGER_ON,"));
  std::cout<<"PASS headless habituation handshake,90s/10s water intervals,30ms valve,pre-reward lick exclusion and final lick gate\n";
+ // Both Gabor timelines use the existing CONFIG/TRIGGERS protocol.
+ for(unsigned condition : {1,2}) {
+  reset();unsigned delay=condition==1?4000:3000, duration=condition==1?1000:2000;
+  command("CONFIG 1 "+std::to_string(delay)+" "+std::to_string(duration)+" 6000 4000 30 0");
+  command("TRIGGERS 100 100 20");command("TRIAL 1 0 1");command("START");
+  until(WAIT_CUE_ON);auto gaborStart=trialStartedMs;assert(fakeNow-gaborStart==delay);
+  tick(20);command("CUE_ON 1");tick(duration);command("CUE_OFF 1");
+  assert(fakeNow-gaborStart==5020);assert(pins[9]==LOW);
+  tick(880);assert(rewardTriggerHigh);assert(fakeNow-gaborStart==5900);
+  tick(100);assert(state==VALVE_OPEN);assert(fakeNow-gaborStart==6000);
+  tick(30);assert(state==WAIT_REWARD_LICK);lick();assert(state==IDLE);
+  assert(has(",SESSION_END,1\n"));assert(!has(",ERROR,"));assertSafe();
+ }
+ std::cout<<"PASS Gabor Condition1/2 cue windows,100ms pre-reward TTL and30ms valve with current protocol\n";
 }

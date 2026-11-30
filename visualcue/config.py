@@ -5,6 +5,16 @@ import math
 from pathlib import Path
 
 DEFAULT_CONFIG = Path(__file__).resolve().parents[1] / "config" / "experiment.json"
+GABOR_CONFIG = DEFAULT_CONFIG.with_name("gabor_conditions.json")
+
+
+def configure_gabor_condition(config, condition):
+    if config["stimulus"].get("type", "gabor") != "gabor":
+        raise ValueError("Gabor conditions require a Gabor stimulus configuration")
+    session = config["session"]
+    session.update(gabor_condition=condition, cue_protocol="all_rewarded",
+                   cue_delay_ms=session["reward_at_ms"] - (2000 if condition == 1 else 3000),
+                   cue_duration_ms=1000 if condition == 1 else 2000)
 
 
 def add_iti_arguments(parser):
@@ -55,7 +65,7 @@ def validate_config(config):
     if "photometry" in config:
         expected["photometry"] = {"enabled", "cue_lead_ms", "reward_lead_ms", "pulse_ms"}
     for section, keys in expected.items():
-        optional = {"task", "cue_protocol", "iti_distribution", "iti_exponential_scale_s"} if section == "session" else set()
+        optional = {"task", "cue_protocol", "iti_distribution", "iti_exponential_scale_s", "gabor_condition"} if section == "session" else set()
         if (not isinstance(config[section], dict) or not keys <= set(config[section])
                 or set(config[section]) - keys - optional):
             raise ValueError(f"Unexpected or missing keys in {section}; expected {sorted(keys)}")
@@ -72,6 +82,13 @@ def validate_config(config):
                             ("iti_max_s", 0, 65535)):
         integer("session", name, low, high)
     session = config["session"]
+    condition = session.get("gabor_condition")
+    if condition is not None:
+        if type(condition) is not int or condition not in (1, 2) or shape != "gabor":
+            raise ValueError("session.gabor_condition must be 1 or 2 with a Gabor stimulus")
+        if (session["reward_at_ms"] - session["cue_delay_ms"] != (2000 if condition == 1 else 3000)
+                or session["cue_duration_ms"] != (1000 if condition == 1 else 2000)):
+            raise ValueError("Gabor conditions require cue lead 2000/3000 ms and duration 1000/2000 ms")
     protocol = session.get("cue_protocol", "all_rewarded")
     if protocol not in ("all_rewarded", "square_discrimination"):
         raise ValueError("session.cue_protocol must be all_rewarded or square_discrimination")

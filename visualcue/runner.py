@@ -10,8 +10,8 @@ from pathlib import Path
 
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 
-from .config import (DEFAULT_CONFIG, add_iti_arguments, apply_iti_arguments,
-                     configuration_command, load_config, photometry_command)
+from .config import (DEFAULT_CONFIG, GABOR_CONFIG, add_iti_arguments, apply_iti_arguments,
+                     configuration_command, configure_gabor_condition, load_config, photometry_command)
 from .recording import SessionLog
 from .schedule import generate_schedule, load_schedule
 from .stimulus import make_gabor, SquareGrating, square_geometry
@@ -70,6 +70,9 @@ class Experiment:
         self.last_received = time.monotonic()
         self.last_ping = 0.0
         self.gray = config["display"]["background_gray"]
+        self.gabor_condition = config["session"].get("gabor_condition")
+        self.ramp = self.gabor_condition == 2
+        self.animation_frame = 0
         pygame.display.init()
         display = config["display"]
         sizes = pygame.display.get_desktop_sizes()
@@ -111,6 +114,14 @@ class Experiment:
         else:
             pixels = make_gabor(**stimulus, background_gray=self.gray)
             self.texture = pygame.surfarray.make_surface(pixels.swapaxes(0, 1)).convert()
+            if self.gabor_condition:
+                self.recording.metadata["gabor_condition"] = self.gabor_condition
+                self.recording.metadata["gabor_contrast"] = dict(
+                    profile="linear_ramp_then_hold" if self.ramp else "constant", maximum=stimulus["contrast"],
+                    animation_rate_hz=60 if self.ramp else None,
+                    ramp_duration_ms=1000 if self.ramp else 0, maximum_hold_ms=1000,
+                    timing="Duration starts at DISPLAY_ON; reward uses the Arduino TRIAL_START clock",
+                    brightness="On black, contrast scales pixel brightness; physical luminance needs calibration")
         width, height = self.screen.get_size()
         self.target = self.texture.get_rect(center=(width // 2, height // 2))
         self.recording.metadata["display"] = {"resolution": list(self.screen.get_size()),
@@ -217,6 +228,10 @@ class Experiment:
             else "post_reward_lick_and_valve_closed")
         self.recording.save_metadata()
         print(f"Task {task_number}: {task.capitalize()} task", flush=True)
+        if self.gabor_condition:
+            print(f"Gabor Condition{self.gabor_condition}: cue starts {3 if self.ramp else 2} s before reward, "
+                  f"{'1 s linear ramp then 1 s at maximum contrast' if self.ramp else 'maximum contrast for 1 s'}, "
+                  f"{len(self.rows)} rewarded trials", flush=True)
         if self.config["session"].get("cue_protocol") == "square_discrimination":
             plus = sum(row["Rewarded"] for row in self.rows)
             print(f"Cues: CS+ diamond 45 degrees, {plus} rewarded; CS- square 0 degrees, {len(self.rows)-plus} unrewarded.", flush=True)
@@ -256,6 +271,9 @@ class Experiment:
                 self.animation_frame = 0
                 pixels = self.grating.frame(self.cue_rewarded, 0)
                 self.pg.surfarray.blit_array(self.texture, pixels.swapaxes(0, 1))
+            if self.ramp:
+                self.animation_frame = 0
+                self.texture.set_alpha(0)
             self.screen.fill((self.gray,) * 3)
             self.screen.blit(self.texture, self.target)
             self.pg.display.flip()
@@ -263,6 +281,10 @@ class Experiment:
             self.cue_trial = value
             self.send(f"CUE_ON {value}")
             self.recording.event("DISPLAY_ON", value, at_ns=self.cue_on_ns)
+            if self.gabor_condition:
+                self.recording.event(f"CONDITION{self.gabor_condition}_ON", value, at_ns=self.cue_on_ns)
+                self.recording.event("CUE_CONTRAST", 0 if self.ramp else self.config["stimulus"]["contrast"],
+                                     at_ns=self.cue_on_ns)
             if self.square:
                 cue = "CS+" if row["Rewarded"] else "CS-"
                 self.recording.event("CS_PLUS_ON" if row["Rewarded"] else "CS_MINUS_ON", value, at_ns=self.cue_on_ns)
@@ -301,6 +323,16 @@ class Experiment:
                     self.screen.blit(self.texture, self.target)
                     self.pg.display.flip()
                     self.animation_frame = frame
+            elif self.ramp:
+                frame = int(elapsed_s * 60)
+                if frame != self.animation_frame and self.animation_frame < 60:
+                    fraction = min(1., elapsed_s)
+                    self.texture.set_alpha(round(255 * fraction))
+                    self.screen.fill((self.gray,) * 3)
+                    self.screen.blit(self.texture, self.target)
+                    self.pg.display.flip()
+                    self.animation_frame = frame
+                    self.recording.event("CUE_CONTRAST", f"{fraction * self.config['stimulus']['contrast']:.6f}")
             return
         off_ns = self.show_gray()
         elapsed_ms = (off_ns - self.cue_on_ns) / 1_000_000
@@ -347,9 +379,12 @@ class Experiment:
             timer.tick(240)
 
 
-def main(argv=None):
+def main(argv=None, *, gabor_conditions=False):
     parser = argparse.ArgumentParser(description="Raspberry Pi visual cue task + Arduino CSV recording")
-    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    parser.add_argument("--config", type=Path, default=GABOR_CONFIG if gabor_conditions else DEFAULT_CONFIG)
+    if gabor_conditions:
+        parser.add_argument("--condition", type=int, choices=(1, 2), required=True,
+                            help="1: maximum contrast from reward -2 to -1 s; 2: ramp from -3 to -2 s, hold to -1 s")
     parser.add_argument("--port", "--com", dest="port", help="Uno USB serial port, e.g. /dev/ttyACM0 or COM3")
     parser.add_argument("--mouse-id", "--mice", dest="mouse_id", default="mouse01")
     parser.add_argument("--outdir", type=Path, default=Path("data"))
@@ -374,6 +409,8 @@ def main(argv=None):
     exit_code = 0
     try:
         config = copy.deepcopy(load_config(args.config))
+        if gabor_conditions:
+            configure_gabor_condition(config, args.condition)
         if args.port:
             config["serial"]["port"] = args.port
         config["session"]["task"] = ({"1": "pavlovian", "2": "operant"}.get(args.task, args.task)

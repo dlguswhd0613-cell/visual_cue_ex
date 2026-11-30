@@ -77,6 +77,8 @@ ITI 시작 시 터미널에는 `ITI_START: 2`(다음 시행 번호), `ITI_DURATI
 
 ## 빠른 실행
 
+**Gabor 두 조건 실험**은 `GABOR_PYTHON.py --condition 1` 또는 `--condition 2`로 실행합니다. 각각 50 trial 모두 보상합니다. Condition1은 보상 2초 전에 최대 대비로 1초 표시하고, Condition2는 보상 3초 전부터 1초 동안 대비를 올린 뒤 1초 유지합니다. 두 조건 모두 보상 1초 전에 꺼집니다. ITI 범위와 지수·균등분포를 실행 옵션으로 선택할 수 있습니다. [실행·타이밍·기록 안내](docs/gabor_conditions.md)를 참고하세요.
+
 **물만 주는 habituation:** 현재 시각 큐용 Uno 펌웨어에서 `python3 habituation.py --port /dev/ttyACM0 --mouse-id NPY195_2`를 실행한 뒤 SSH 터미널에 `start` 또는 `2`를 입력합니다. 보상 80회, 밸브 30ms, 보상 후 lick 확인 → ITI 10–20초 → 다음 보상 순서입니다. 기존 habituation 시행표도 사용할 수 있습니다. [실행·설정·기록 안내](docs/habituation.md)를 참고하세요.
 
 **pyPhotometry TTL만 시험:** 최신 Uno 스케치를 업로드한 뒤 `python3 test_ttl.py --port /dev/ttyACM0`을 실행하면 D7에서만 20ms 펄스를 10초 간격으로 5번 보냅니다. 행동 프로그램은 종료하고 pyPhotometry 수집을 먼저 시작하세요. [단독 시험 안내](docs/pyphotometry.md#d7-ttl만-단독-시험하기)를 참고하세요.
