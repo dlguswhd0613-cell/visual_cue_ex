@@ -45,6 +45,9 @@ class GaborConditionTests(unittest.TestCase):
             validate_config(config)
             self.assertEqual(config["stimulus"], old["stimulus"])
             self.assertEqual(config["display"]["background_gray"], 0)
+            patch = make_gabor(**config["stimulus"], background_gray=0)
+            center = config["stimulus"]["diameter_px"] // 2
+            self.assertGreaterEqual(int(patch[center, center, 0]), 250)
             session = config["session"]
             self.assertEqual((session["cue_delay_ms"], session["cue_duration_ms"]), (delay, duration))
             self.assertEqual(session["reward_at_ms"] - delay - duration, 1000)
