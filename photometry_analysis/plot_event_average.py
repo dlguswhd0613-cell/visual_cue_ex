@@ -1,8 +1,9 @@
-"""Plot event-aligned dF/F means and SEM from processed_data.csv."""
+"""Plot event-aligned dF/F or lick histograms from processed_data.csv."""
 
 import argparse
 import math
 from pathlib import Path
+import re
 
 import matplotlib
 matplotlib.use("Agg")
@@ -23,6 +24,7 @@ SUMMARY_COLUMNS = {"post-reward-lick": "end_lick_relative_s", "reward": "reward_
                    "cue-onset": "cue_relative_s"}
 COLORS = (("#0873c8", "#3397dc", "#75bce9"), ("#008475", "#24a997", "#68c9bc"))
 CUE_BASELINE_S = 2
+LICK_BIN_S = .5
 
 
 def load_recording(path):
@@ -85,6 +87,13 @@ def event_times(path, table, trials, dt, alignment):
     return events, cue_timing
 
 
+def trial_sample_bounds(trials, index, sample_count):
+    # The surrounding ITI is usable; adjacent trials are excluded.
+    first = 0 if index == 0 else trials.stop.iat[index - 1]
+    stop = sample_count if index + 1 == len(trials) else trials.start.iat[index + 1]
+    return first, stop
+
+
 def align_traces(table, trials, events, relative_time):
     time = table.time_session_s.to_numpy(float)
     dff = table.dff_percent.to_numpy(float)
@@ -92,9 +101,7 @@ def align_traces(table, trials, events, relative_time):
     for i, event in enumerate(events):
         if not np.isfinite(event):
             continue
-        # The surrounding ITI is usable; adjacent trials are excluded.
-        lo = 0 if i == 0 else trials.stop.iat[i - 1]
-        hi = len(time) if i + 1 == len(trials) else trials.start.iat[i + 1]
+        lo, hi = trial_sample_bounds(trials, i, len(time))
         traces[i] = np.interp(event + relative_time, time[lo:hi], dff[lo:hi], left=np.nan, right=np.nan)
     return traces
 
@@ -121,6 +128,74 @@ def add_cue_markers(ax, timing, cue_color, reward_color, prefix=""):
     if np.isfinite(reward):
         ax.axvline(reward, color=reward_color, linestyle="--", linewidth=1.35,
                    label=f"{prefix}Reward (median {reward:.2f} s)")
+
+
+def bin_licks(table, trials, events, edges):
+    time = table.time_session_s.to_numpy(float)
+    licks = table.lick_count.to_numpy(float)
+    if not np.isfinite(licks).all() or (licks < 0).any() or not np.equal(licks, np.floor(licks)).all():
+        raise ValueError("lick_count must contain finite nonnegative integers")
+    cumulative = np.r_[0, np.cumsum(licks, dtype=np.int64)]
+    counts = np.zeros(len(edges) - 1, dtype=np.int64)
+    covered_trials = np.zeros_like(counts)
+    has_bin = np.zeros(len(trials), dtype=bool)
+    for i, event in enumerate(events):
+        if not np.isfinite(event):
+            continue
+        lo, hi = trial_sample_bounds(trials, i, len(time))
+        query = event + edges
+        # A bin contributes only when the entire interval was recorded.
+        stop_time = time[hi] if hi < len(time) else time[-1]
+        covered = (query[:-1] >= time[lo]) & (query[1:] <= stop_time)
+        positions = time.searchsorted(query, side="left")
+        counts[covered] += np.diff(cumulative[positions])[covered]
+        covered_trials += covered
+        has_bin[i] = covered.any()
+    mean = np.divide(counts, covered_trials, out=np.full(counts.shape, np.nan), where=covered_trials > 0)
+    return pd.DataFrame({"bin_start_s": edges[:-1], "bin_end_s": edges[1:], "lick_count": counts,
+                         "n_trials": covered_trials, "licks_per_trial": mean}), has_bin
+
+
+def render_lick_histograms(groups, alignment, pre, post, out):
+    pre_bins = math.floor(pre / LICK_BIN_S + 1e-9)
+    post_bins = math.floor(post / LICK_BIN_S + 1e-9)
+    edges = np.arange(-pre_bins, post_bins + 1) * LICK_BIN_S
+    if len(edges) < 2:
+        raise ValueError(f"The lick plot needs at least one full {LICK_BIN_S:g}-second bin")
+
+    sessions = []
+    for label, path in groups:
+        table, trials, dt = load_recording(path)
+        events, cue_timing = event_times(path, table, trials, dt, alignment)
+        histogram, has_bin = bin_licks(table, trials, events, edges)
+        if not has_bin.any():
+            raise ValueError(f"{path}: no recorded lick bins around {ALIGNMENTS[alignment].lower()}")
+        timing = cue_timing.loc[has_bin].replace([np.inf, -np.inf], np.nan).median() if cue_timing is not None else None
+        sessions.append((label, histogram.assign(group=label, alignment=alignment), timing))
+
+    # Share a count scale across separate figures so bar heights can be compared.
+    peak = max(histogram.licks_per_trial.max() for _, histogram, _ in sessions)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    for i, (label, histogram, timing) in enumerate(sessions):
+        fig, ax = plt.subplots(figsize=(7, 3.9), layout="constrained")
+        ax.bar(histogram.bin_start_s + LICK_BIN_S / 2, histogram.licks_per_trial,
+               width=LICK_BIN_S * .94, color=COLORS[0][i % len(COLORS[0])])
+        if timing is not None:
+            add_cue_markers(ax, timing, "#45b8c5", "#ab6f27")
+        ax.spines[["top", "right"]].set_visible(False)
+        ax.set_xticks(np.arange(math.ceil(-pre), math.floor(post) + 1))
+        ax.set(title=f"{label} · Licks in {LICK_BIN_S:g} s bins", xlim=(-pre, post),
+               ylim=(0, peak * 1.08 if peak else 1), ylabel=f"Licks per trial / {LICK_BIN_S:g} s bin",
+               xlabel=f"Time from {ALIGNMENTS[alignment].lower()} (s)")
+        prefix = out
+        if len(sessions) > 1:
+            slug = re.sub(r"[^\w-]+", "_", label).strip("_") or "session"
+            prefix = out.with_name(f"{out.name}_{i + 1:02d}_{slug}")
+        fig.savefig(prefix.with_suffix(".png"), dpi=220)
+        fig.savefig(prefix.with_suffix(".pdf"))
+        plt.close(fig)
+        histogram.to_csv(prefix.with_suffix(".csv"), index=False, float_format="%.9g")
+        print(f"{label}: saved lick histogram to {prefix.with_suffix('.png')}")
 
 
 def render(groups, alignment, pre, post, out, *, poster=False, overlay=False, zero_at_cue=False):
@@ -228,22 +303,28 @@ def main():
     parser.add_argument("--poster", action="store_true",
                         help="Use 1 s ticks and a -1..1.5 y-axis with no legend or zero reference lines")
     parser.add_argument("--overlay", action="store_true", help="Plot all session means together in one panel")
+    parser.add_argument("--lick-histogram", action="store_true", help="Save a separate 0.5 s lick histogram for each session")
     parser.add_argument("--zero-at-cue", action="store_true",
                         help="Center each session at cue onset instead of the 2 s pre-cue mean")
     parser.add_argument("--out", type=Path, default=Path("event_average"), help="Output filename prefix")
     args = parser.parse_args()
     if len({label for label, _ in args.group}) != len(args.group):
         parser.error("Use a distinct label for each group")
-    if len(args.group) > len(COLORS) and not args.overlay:
-        parser.error("Use --overlay to plot more than two groups")
-    alignment = args.align or ("cue-onset" if args.overlay else "end-lick")
-    pre = args.pre if args.pre is not None else (2 if args.poster else 5)
-    post = args.post if args.post is not None else (7 if args.poster else 10)
+    if len(args.group) > len(COLORS) and not (args.overlay or args.lick_histogram):
+        parser.error("Use --overlay or --lick-histogram to plot more than two groups")
+    alignment = args.align or ("cue-onset" if args.overlay or args.lick_histogram else "end-lick")
+    short_window = args.poster or args.lick_histogram
+    pre = args.pre if args.pre is not None else (2 if short_window else 5)
+    post = args.post if args.post is not None else (7 if short_window else 10)
     if not all(math.isfinite(value) and value > 0 for value in (pre, post)):
         parser.error("--pre and --post must be positive finite durations")
     try:
-        render([(label, Path(path)) for label, path in args.group], alignment, pre, post, args.out,
-               poster=args.poster, overlay=args.overlay, zero_at_cue=args.zero_at_cue)
+        groups = [(label, Path(path)) for label, path in args.group]
+        if args.lick_histogram:
+            render_lick_histograms(groups, alignment, pre, post, args.out)
+        else:
+            render(groups, alignment, pre, post, args.out, poster=args.poster, overlay=args.overlay,
+                   zero_at_cue=args.zero_at_cue)
     except (ValueError, OSError) as error:
         parser.exit(1, f"{error}\n")
 
