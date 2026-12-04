@@ -111,19 +111,15 @@ def add_curve(ax, time, traces, label, color):
                          "n_trials_at_time": n, "n_trials_total": total})
 
 
-def add_cue_markers(ax, timing, cue_color, reward_color, prefix="", *, poster=False):
+def add_cue_markers(ax, timing, cue_color, reward_color, prefix=""):
     cue_end = timing["cue_end_s"]
     reward = timing["reward_s"]
     if np.isfinite(cue_end):
         ax.axvspan(0, cue_end, color=cue_color, alpha=.14, linewidth=0, zorder=0,
                    label=f"{prefix}Cue (median {cue_end:.2f} s)")
     if np.isfinite(reward):
-        if poster:
-            ax.plot(reward, .97, marker="v", markersize=5, linestyle="none", color=reward_color,
-                    transform=ax.get_xaxis_transform())
-        else:
-            ax.axvline(reward, color=reward_color, linestyle="--", linewidth=1.35,
-                       label=f"{prefix}Reward (median {reward:.2f} s)")
+        ax.axvline(reward, color=reward_color, linestyle="--", linewidth=1.35,
+                   label=f"{prefix}Reward (median {reward:.2f} s)")
 
 
 def render(groups, alignment, pre, post, out, *, poster=False):
@@ -158,11 +154,11 @@ def render(groups, alignment, pre, post, out, *, poster=False):
         if cue_timing is not None:
             has_trace = np.isfinite(traces).any(axis=1)
             timing = cue_timing.loc[has_trace].replace([np.inf, -np.inf], np.nan).median()
-            add_cue_markers(ax, timing, "#45b8c5", "#ab6f27", poster=poster)
+            add_cue_markers(ax, timing, "#45b8c5", "#ab6f27")
             if len(groups) == 1:
-                add_cue_markers(axes[0], timing, "#45b8c5", "#ab6f27", poster=poster)
+                add_cue_markers(axes[0], timing, "#45b8c5", "#ab6f27")
             else:
-                add_cue_markers(axes[0], timing, COLORS[i][0], COLORS[i][0], f"{label} ", poster=poster)
+                add_cue_markers(axes[0], timing, COLORS[i][0], COLORS[i][0], f"{label} ")
 
     cue_aligned = alignment == "cue-onset"
     for ax in axes:
@@ -194,7 +190,7 @@ def main():
     parser.add_argument("--pre", type=float, help="Seconds before event (default: 5, or 2 for poster)")
     parser.add_argument("--post", type=float, help="Seconds after event (default: 10, or 7 for poster)")
     parser.add_argument("--poster", action="store_true",
-                        help="Use 1 s ticks, fix the y-axis to -1..6, and omit legends and reference lines")
+                        help="Use 1 s ticks and a -1..6 y-axis with no legend or zero reference lines")
     parser.add_argument("--out", type=Path, default=Path("event_average"), help="Output filename prefix")
     args = parser.parse_args()
     if len(args.group) > 2 or len({label for label, _ in args.group}) != len(args.group):
