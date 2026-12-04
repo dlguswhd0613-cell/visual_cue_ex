@@ -25,6 +25,7 @@ SUMMARY_COLUMNS = {"post-reward-lick": "end_lick_relative_s", "reward": "reward_
 COLORS = (("#0873c8", "#3397dc", "#75bce9"), ("#008475", "#24a997", "#68c9bc"))
 CUE_BASELINE_S = 2
 LICK_BIN_S = .5
+LICK_BAR_COLOR = "#74B7E5"
 
 
 def load_recording(path):
@@ -179,7 +180,7 @@ def render_lick_histograms(groups, alignment, pre, post, out):
     for i, (label, histogram, timing) in enumerate(sessions):
         fig, ax = plt.subplots(figsize=(7, 3.9), layout="constrained")
         ax.bar(histogram.bin_start_s + LICK_BIN_S / 2, histogram.licks_per_trial,
-               width=LICK_BIN_S * .94, color=COLORS[0][i % len(COLORS[0])])
+               width=LICK_BIN_S * .94, color=LICK_BAR_COLOR)
         if timing is not None:
             add_cue_markers(ax, timing, "#45b8c5", "#ab6f27")
         ax.spines[["top", "right"]].set_visible(False)
