@@ -123,7 +123,7 @@ def add_cue_markers(ax, timing, cue_color, reward_color, prefix=""):
                    label=f"{prefix}Reward (median {reward:.2f} s)")
 
 
-def render(groups, alignment, pre, post, out, *, poster=False):
+def render(groups, alignment, pre, post, out, *, poster=False, overlay=False):
     recordings = [(label, path, *load_recording(path)) for label, path in groups]
     # Native rate for one file; use the slower sampling grid when comparing two files.
     dt = max(recording[-1] for recording in recordings)
@@ -140,9 +140,13 @@ def render(groups, alignment, pre, post, out, *, poster=False):
     if len(plot_time) < 2:
         raise ValueError("Time window must span at least one sample interval")
 
-    fig, axes = plt.subplots(1, len(groups) + 1, figsize=(4.3 * (len(groups) + 1), 3.6),
+    panel_count = 1 if overlay else len(groups) + 1
+    figsize = (7, 3.9) if overlay else (4.3 * panel_count, 3.6)
+    fig, grid = plt.subplots(1, panel_count, figsize=figsize, squeeze=False,
                              sharey=True, layout="constrained")
-    axes[0].set(title="All trials", ylabel=r"$\Delta F/F$ (%)")
+    axes = grid[0]
+    axes[0].set(title="Session comparison" if overlay else "All trials", ylabel=r"$\Delta F/F$ (%)")
+    overlay_colors = plt.get_cmap("tab10" if len(groups) <= 10 else "tab20").colors
     curves = []
     baselines = {}
     for i, (label, path, table, trials, sample_dt) in enumerate(recordings):
@@ -162,24 +166,28 @@ def render(groups, alignment, pre, post, out, *, poster=False):
             traces -= baseline
             print(f"{label}: subtracted pre-cue baseline {baseline:.6g}%")
         print(f"{label}: {np.isfinite(events).sum()} / {len(trials)} trials with an alignment event")
-        curves.append(add_curve(axes[0], plot_time, traces, label, COLORS[i][0])
+        color = overlay_colors[i % len(overlay_colors)] if overlay else COLORS[i][0]
+        curves.append(add_curve(axes[0], plot_time, traces, label, color)
                       .assign(group=label, stage="All", alignment=alignment))
 
-        ax = axes[i + 1]
-        ax.set_title(f"{label} · session progression")
-        # Split chronological trial order before omitting trials without an event.
-        first, second = len(trials) // 3, 2 * len(trials) // 3
-        for stage, subset, color in zip(STAGES, np.split(traces, [first, second]), COLORS[i]):
-            curves.append(add_curve(ax, plot_time, subset, stage, color)
-                          .assign(group=label, stage=stage, alignment=alignment))
-
+        timing = None
         if cue_timing is not None:
             timing = cue_timing.loc[has_trace].replace([np.inf, -np.inf], np.nan).median()
-            add_cue_markers(ax, timing, "#45b8c5", "#ab6f27")
             if len(groups) == 1:
                 add_cue_markers(axes[0], timing, "#45b8c5", "#ab6f27")
             else:
-                add_cue_markers(axes[0], timing, COLORS[i][0], COLORS[i][0], f"{label} ")
+                add_cue_markers(axes[0], timing, color, color, f"{label} ")
+
+        if not overlay:
+            ax = axes[i + 1]
+            ax.set_title(f"{label} · session progression")
+            # Split chronological trial order before omitting trials without an event.
+            first, second = len(trials) // 3, 2 * len(trials) // 3
+            for stage, subset, stage_color in zip(STAGES, np.split(traces, [first, second]), COLORS[i]):
+                curves.append(add_curve(ax, plot_time, subset, stage, stage_color)
+                              .assign(group=label, stage=stage, alignment=alignment))
+            if timing is not None:
+                add_cue_markers(ax, timing, "#45b8c5", "#ab6f27")
 
     for ax in axes:
         if poster:
@@ -190,7 +198,8 @@ def render(groups, alignment, pre, post, out, *, poster=False):
         else:
             ax.axvline(0, color="#555555", linestyle=":" if cue_aligned else "--", linewidth=1, zorder=1)
             ax.axhline(0, color="#aaaaaa", linestyle=":", linewidth=.8, zorder=0)
-            ax.legend(frameon=False, fontsize=9)
+            session_lines = [line for line in ax.lines if line.get_linestyle() == "-"] if overlay else None
+            ax.legend(handles=session_lines, frameon=False, fontsize=9)
         ax.spines[["top", "right"]].set_visible(False)
         ax.set(xlim=(-pre, post), xlabel="Time from cue onset (s)" if cue_aligned else "Time from event (s)")
     baseline_note = f"  |  session baseline: −{CUE_BASELINE_S} to 0 s" if cue_aligned else ""
@@ -208,24 +217,28 @@ def render(groups, alignment, pre, post, out, *, poster=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--group", nargs=2, action="append", metavar=("LABEL", "CSV"), required=True,
-                        help="Repeat for an optional second data set")
-    parser.add_argument("--align", choices=ALIGNMENTS, default="end-lick",
-                        help="cue-onset and reward modes read trial_summary.csv beside each input file")
+                        help="Repeat to add another session to the figure")
+    parser.add_argument("--align", choices=ALIGNMENTS,
+                        help="Default: end-lick, or cue-onset for overlay. Cue and reward modes read trial_summary.csv")
     parser.add_argument("--pre", type=float, help="Seconds before event (default: 5, or 2 for poster)")
     parser.add_argument("--post", type=float, help="Seconds after event (default: 10, or 7 for poster)")
     parser.add_argument("--poster", action="store_true",
                         help="Use 1 s ticks and a -1..6 y-axis with no legend or zero reference lines")
+    parser.add_argument("--overlay", action="store_true", help="Plot all session means together in one panel")
     parser.add_argument("--out", type=Path, default=Path("event_average"), help="Output filename prefix")
     args = parser.parse_args()
-    if len(args.group) > 2 or len({label for label, _ in args.group}) != len(args.group):
-        parser.error("Provide one or two groups with distinct labels")
+    if len({label for label, _ in args.group}) != len(args.group):
+        parser.error("Use a distinct label for each group")
+    if len(args.group) > len(COLORS) and not args.overlay:
+        parser.error("Use --overlay to plot more than two groups")
+    alignment = args.align or ("cue-onset" if args.overlay else "end-lick")
     pre = args.pre if args.pre is not None else (2 if args.poster else 5)
     post = args.post if args.post is not None else (7 if args.poster else 10)
     if not all(math.isfinite(value) and value > 0 for value in (pre, post)):
         parser.error("--pre and --post must be positive finite durations")
     try:
-        render([(label, Path(path)) for label, path in args.group], args.align, pre, post, args.out,
-               poster=args.poster)
+        render([(label, Path(path)) for label, path in args.group], alignment, pre, post, args.out,
+               poster=args.poster, overlay=args.overlay)
     except (ValueError, OSError) as error:
         parser.exit(1, f"{error}\n")
 
