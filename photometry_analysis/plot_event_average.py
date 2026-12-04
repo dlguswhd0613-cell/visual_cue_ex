@@ -123,20 +123,23 @@ def add_cue_markers(ax, timing, cue_color, reward_color, prefix=""):
                    label=f"{prefix}Reward (median {reward:.2f} s)")
 
 
-def render(groups, alignment, pre, post, out, *, poster=False, overlay=False):
+def render(groups, alignment, pre, post, out, *, poster=False, overlay=False, zero_at_cue=False):
+    cue_aligned = alignment == "cue-onset"
+    if zero_at_cue and not cue_aligned:
+        raise ValueError("--zero-at-cue requires --align cue-onset")
     recordings = [(label, path, *load_recording(path)) for label, path in groups]
     # Native rate for one file; use the slower sampling grid when comparing two files.
     dt = max(recording[-1] for recording in recordings)
-    cue_aligned = alignment == "cue-onset"
     pre_steps = math.floor(pre / dt + 1e-6)
     post_steps = math.floor(post / dt + 1e-6)
-    baseline_steps = math.floor(CUE_BASELINE_S / dt + 1e-6) if cue_aligned else 0
+    baseline_steps = math.floor(CUE_BASELINE_S / dt + 1e-6) if cue_aligned and not zero_at_cue else 0
     # Read the full baseline even when the figure shows a shorter pre-cue window.
     steps = np.arange(-max(pre_steps, baseline_steps), post_steps + 1)
     relative_time = steps * dt
     visible = steps >= -pre_steps
     plot_time = relative_time[visible]
-    baseline_window = (steps >= -baseline_steps) & (steps < 0)
+    baseline_window = (steps == 0) if zero_at_cue else (steps >= -baseline_steps) & (steps < 0)
+    baseline_label = "at cue onset (0 s)" if zero_at_cue else f"−{CUE_BASELINE_S} to 0 s before cue"
     if len(plot_time) < 2:
         raise ValueError("Time window must span at least one sample interval")
 
@@ -160,11 +163,11 @@ def render(groups, alignment, pre, post, out, *, poster=False, overlay=False):
             # Center the all-trial average. Every stage uses the same session offset.
             baseline_trace = pd.DataFrame(aligned[has_trace][:, baseline_window]).mean().to_numpy()
             if not baseline_trace.size or not np.isfinite(baseline_trace).all():
-                raise ValueError(f"{path}: insufficient data for the −{CUE_BASELINE_S} to 0 s cue baseline")
+                raise ValueError(f"{path}: insufficient baseline data {baseline_label}")
             baseline = float(baseline_trace.mean())
             baselines[label] = baseline
             traces -= baseline
-            print(f"{label}: subtracted pre-cue baseline {baseline:.6g}%")
+            print(f"{label}: subtracted session baseline {baseline:.6g}% {baseline_label}")
         print(f"{label}: {np.isfinite(events).sum()} / {len(trials)} trials with an alignment event")
         color = overlay_colors[i % len(overlay_colors)] if overlay else COLORS[i][0]
         curves.append(add_curve(axes[0], plot_time, traces, label, color)
@@ -192,8 +195,8 @@ def render(groups, alignment, pre, post, out, *, poster=False, overlay=False):
     for ax in axes:
         if poster:
             ax.set_xticks(np.arange(math.ceil(-pre), math.floor(post) + 1))
-            ax.set_yticks(range(-1, 7))
-            ax.set_ylim(-1, 6)
+            ax.set_yticks(np.arange(-1, 1.51, .5))
+            ax.set_ylim(-1, 1.5)
             ax.grid(False)
         else:
             ax.axvline(0, color="#555555", linestyle=":" if cue_aligned else "--", linewidth=1, zorder=1)
@@ -202,7 +205,7 @@ def render(groups, alignment, pre, post, out, *, poster=False, overlay=False):
             ax.legend(handles=session_lines, frameon=False, fontsize=9)
         ax.spines[["top", "right"]].set_visible(False)
         ax.set(xlim=(-pre, post), xlabel="Time from cue onset (s)" if cue_aligned else "Time from event (s)")
-    baseline_note = f"  |  session baseline: −{CUE_BASELINE_S} to 0 s" if cue_aligned else ""
+    baseline_note = f"  |  session baseline {baseline_label}" if cue_aligned else ""
     fig.suptitle(f"0 s = {ALIGNMENTS[alignment]}  |  mean ± SEM across trials{baseline_note}", fontsize=11)
     out.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out.with_suffix(".png"), dpi=220)
@@ -223,8 +226,10 @@ def main():
     parser.add_argument("--pre", type=float, help="Seconds before event (default: 5, or 2 for poster)")
     parser.add_argument("--post", type=float, help="Seconds after event (default: 10, or 7 for poster)")
     parser.add_argument("--poster", action="store_true",
-                        help="Use 1 s ticks and a -1..6 y-axis with no legend or zero reference lines")
+                        help="Use 1 s ticks and a -1..1.5 y-axis with no legend or zero reference lines")
     parser.add_argument("--overlay", action="store_true", help="Plot all session means together in one panel")
+    parser.add_argument("--zero-at-cue", action="store_true",
+                        help="Center each session at cue onset instead of the 2 s pre-cue mean")
     parser.add_argument("--out", type=Path, default=Path("event_average"), help="Output filename prefix")
     args = parser.parse_args()
     if len({label for label, _ in args.group}) != len(args.group):
@@ -238,7 +243,7 @@ def main():
         parser.error("--pre and --post must be positive finite durations")
     try:
         render([(label, Path(path)) for label, path in args.group], alignment, pre, post, args.out,
-               poster=args.poster, overlay=args.overlay)
+               poster=args.poster, overlay=args.overlay, zero_at_cue=args.zero_at_cue)
     except (ValueError, OSError) as error:
         parser.exit(1, f"{error}\n")
 
