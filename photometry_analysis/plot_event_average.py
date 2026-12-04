@@ -1,4 +1,4 @@
-"""Plot lick- or trial-aligned dF/F means and SEM from processed_data.csv."""
+"""Plot event-aligned dF/F means and SEM from processed_data.csv."""
 
 import argparse
 import math
@@ -17,8 +17,10 @@ ALIGNMENTS = {
     "trial-start": "Trial start",
     "post-reward-lick": "First post-reward lick (Operant)",
     "reward": "Reward onset",
+    "cue-onset": "Cue onset (CUE_ON)",
 }
-SUMMARY_COLUMNS = {"post-reward-lick": "end_lick_relative_s", "reward": "reward_relative_s"}
+SUMMARY_COLUMNS = {"post-reward-lick": "end_lick_relative_s", "reward": "reward_relative_s",
+                   "cue-onset": "cue_relative_s"}
 COLORS = (("#0873c8", "#3397dc", "#75bce9"), ("#008475", "#24a997", "#68c9bc"))
 
 
@@ -47,7 +49,7 @@ def event_times(path, table, trials, dt, alignment):
     starts = time[trials.start.to_numpy()]
     ends = time[trials.stop.to_numpy() - 1]
     if alignment == "trial-start":
-        return starts
+        return starts, None
     if alignment == "end-lick":
         licks = time[table.lick_count.to_numpy() > 0]
         events = np.full(len(trials), np.nan)
@@ -57,18 +59,29 @@ def event_times(path, table, trials, dt, alignment):
             if hi > lo:
                 nearby = licks[lo:hi]
                 events[i] = nearby[np.argmin(np.abs(nearby - end))]
-        return events
+        return events, None
 
     field = SUMMARY_COLUMNS[alignment]
     summary_path = path.with_name("trial_summary.csv")
-    summary = pd.read_csv(summary_path, usecols=["trial_id", "start_session_s", field])
+    columns = ["trial_id", "start_session_s", field]
+    if alignment == "cue-onset":
+        columns += ["cue_off_relative_s", "reward_relative_s"]
+    if not summary_path.is_file():
+        raise ValueError(f"--align {alignment} requires trial_summary.csv beside {path}")
+    summary = pd.read_csv(summary_path, usecols=columns)
     summary = summary.set_index("trial_id", verify_integrity=True).reindex(trials.trial_id)
     exact_starts = summary.start_session_s.to_numpy(float)
     if not np.allclose(exact_starts, starts, rtol=0, atol=1.5 * dt):
         raise ValueError(f"{summary_path}: trial starts do not match {path.name}")
     events = exact_starts + summary[field].to_numpy(float)
     events[(events < starts - dt) | (events > ends + dt)] = np.nan
-    return events
+    if alignment != "cue-onset":
+        return events, None
+
+    cue_timing = summary[["cue_off_relative_s", "reward_relative_s"]].sub(summary[field], axis="index")
+    cue_timing = cue_timing.rename(columns={"cue_off_relative_s": "cue_end_s", "reward_relative_s": "reward_s"})
+    cue_timing["cue_end_s"] = cue_timing.cue_end_s.where(cue_timing.cue_end_s > 0)
+    return events, cue_timing
 
 
 def align_traces(table, trials, events, relative_time):
@@ -98,6 +111,17 @@ def add_curve(ax, time, traces, label, color):
                          "n_trials_at_time": n, "n_trials_total": total})
 
 
+def add_cue_markers(ax, timing, cue_color, reward_color, prefix=""):
+    cue_end = timing["cue_end_s"]
+    reward = timing["reward_s"]
+    if np.isfinite(cue_end):
+        ax.axvspan(0, cue_end, color=cue_color, alpha=.14, linewidth=0, zorder=0,
+                   label=f"{prefix}Cue (median {cue_end:.2f} s)")
+    if np.isfinite(reward):
+        ax.axvline(reward, color=reward_color, linestyle="--", linewidth=1.35,
+                   label=f"{prefix}Reward (median {reward:.2f} s)")
+
+
 def render(groups, alignment, pre, post, out):
     recordings = [(label, path, *load_recording(path)) for label, path in groups]
     # Native rate for one file; use the slower sampling grid when comparing two files.
@@ -111,7 +135,7 @@ def render(groups, alignment, pre, post, out):
     axes[0].set(title="All trials", ylabel=r"$\Delta F/F$ (%)")
     curves = []
     for i, (label, path, table, trials, sample_dt) in enumerate(recordings):
-        events = event_times(path, table, trials, sample_dt, alignment)
+        events, cue_timing = event_times(path, table, trials, sample_dt, alignment)
         traces = align_traces(table, trials, events, relative_time)
         if not np.isfinite(traces).any():
             raise ValueError(f"{path}: no usable {ALIGNMENTS[alignment].lower()} events")
@@ -127,12 +151,22 @@ def render(groups, alignment, pre, post, out):
             curves.append(add_curve(ax, relative_time, subset, stage, color)
                           .assign(group=label, stage=stage, alignment=alignment))
 
+        if cue_timing is not None:
+            has_trace = np.isfinite(traces).any(axis=1)
+            timing = cue_timing.loc[has_trace].replace([np.inf, -np.inf], np.nan).median()
+            add_cue_markers(ax, timing, "#45b8c5", "#ab6f27")
+            if len(groups) == 1:
+                add_cue_markers(axes[0], timing, "#45b8c5", "#ab6f27")
+            else:
+                add_cue_markers(axes[0], timing, COLORS[i][0], COLORS[i][0], f"{label} ")
+
+    cue_aligned = alignment == "cue-onset"
     for ax in axes:
-        ax.axvline(0, color="#555555", linestyle="--", linewidth=1, zorder=1)
+        ax.axvline(0, color="#555555", linestyle=":" if cue_aligned else "--", linewidth=1, zorder=1)
         ax.axhline(0, color="#aaaaaa", linestyle=":", linewidth=.8, zorder=0)
         ax.spines[["top", "right"]].set_visible(False)
         ax.legend(frameon=False, fontsize=9)
-        ax.set(xlim=(-pre, post), xlabel="Time from event (s)")
+        ax.set(xlim=(-pre, post), xlabel="Time from cue onset (s)" if cue_aligned else "Time from event (s)")
     fig.suptitle(f"0 s = {ALIGNMENTS[alignment]}  |  mean ± SEM across trials", fontsize=11)
     out.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out.with_suffix(".png"), dpi=220)
@@ -146,7 +180,7 @@ def main():
     parser.add_argument("--group", nargs=2, action="append", metavar=("LABEL", "CSV"), required=True,
                         help="Repeat for an optional second data set")
     parser.add_argument("--align", choices=ALIGNMENTS, default="end-lick",
-                        help="Reward modes read trial_summary.csv beside each input file")
+                        help="cue-onset and reward modes read trial_summary.csv beside each input file")
     parser.add_argument("--pre", type=float, default=5, help="Seconds before event (default: 5)")
     parser.add_argument("--post", type=float, default=10, help="Seconds after event (default: 10)")
     parser.add_argument("--out", type=Path, default=Path("event_average"), help="Output filename prefix")
