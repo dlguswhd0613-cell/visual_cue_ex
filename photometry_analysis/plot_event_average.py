@@ -22,6 +22,7 @@ ALIGNMENTS = {
 SUMMARY_COLUMNS = {"post-reward-lick": "end_lick_relative_s", "reward": "reward_relative_s",
                    "cue-onset": "cue_relative_s"}
 COLORS = (("#0873c8", "#3397dc", "#75bce9"), ("#008475", "#24a997", "#68c9bc"))
+CUE_BASELINE_S = 2
 
 
 def load_recording(path):
@@ -126,21 +127,42 @@ def render(groups, alignment, pre, post, out, *, poster=False):
     recordings = [(label, path, *load_recording(path)) for label, path in groups]
     # Native rate for one file; use the slower sampling grid when comparing two files.
     dt = max(recording[-1] for recording in recordings)
-    relative_time = np.arange(-math.floor(pre / dt + 1e-6), math.floor(post / dt + 1e-6) + 1) * dt
-    if len(relative_time) < 2:
+    cue_aligned = alignment == "cue-onset"
+    pre_steps = math.floor(pre / dt + 1e-6)
+    post_steps = math.floor(post / dt + 1e-6)
+    baseline_steps = math.floor(CUE_BASELINE_S / dt + 1e-6) if cue_aligned else 0
+    # Read the full baseline even when the figure shows a shorter pre-cue window.
+    steps = np.arange(-max(pre_steps, baseline_steps), post_steps + 1)
+    relative_time = steps * dt
+    visible = steps >= -pre_steps
+    plot_time = relative_time[visible]
+    baseline_window = (steps >= -baseline_steps) & (steps < 0)
+    if len(plot_time) < 2:
         raise ValueError("Time window must span at least one sample interval")
 
     fig, axes = plt.subplots(1, len(groups) + 1, figsize=(4.3 * (len(groups) + 1), 3.6),
                              sharey=True, layout="constrained")
     axes[0].set(title="All trials", ylabel=r"$\Delta F/F$ (%)")
     curves = []
+    baselines = {}
     for i, (label, path, table, trials, sample_dt) in enumerate(recordings):
         events, cue_timing = event_times(path, table, trials, sample_dt, alignment)
-        traces = align_traces(table, trials, events, relative_time)
-        if not np.isfinite(traces).any():
+        aligned = align_traces(table, trials, events, relative_time)
+        traces = aligned[:, visible]
+        has_trace = np.isfinite(traces).any(axis=1)
+        if not has_trace.any():
             raise ValueError(f"{path}: no usable {ALIGNMENTS[alignment].lower()} events")
+        if cue_aligned:
+            # Center the all-trial average. Every stage uses the same session offset.
+            baseline_trace = pd.DataFrame(aligned[has_trace][:, baseline_window]).mean().to_numpy()
+            if not baseline_trace.size or not np.isfinite(baseline_trace).all():
+                raise ValueError(f"{path}: insufficient data for the −{CUE_BASELINE_S} to 0 s cue baseline")
+            baseline = float(baseline_trace.mean())
+            baselines[label] = baseline
+            traces -= baseline
+            print(f"{label}: subtracted pre-cue baseline {baseline:.6g}%")
         print(f"{label}: {np.isfinite(events).sum()} / {len(trials)} trials with an alignment event")
-        curves.append(add_curve(axes[0], relative_time, traces, label, COLORS[i][0])
+        curves.append(add_curve(axes[0], plot_time, traces, label, COLORS[i][0])
                       .assign(group=label, stage="All", alignment=alignment))
 
         ax = axes[i + 1]
@@ -148,11 +170,10 @@ def render(groups, alignment, pre, post, out, *, poster=False):
         # Split chronological trial order before omitting trials without an event.
         first, second = len(trials) // 3, 2 * len(trials) // 3
         for stage, subset, color in zip(STAGES, np.split(traces, [first, second]), COLORS[i]):
-            curves.append(add_curve(ax, relative_time, subset, stage, color)
+            curves.append(add_curve(ax, plot_time, subset, stage, color)
                           .assign(group=label, stage=stage, alignment=alignment))
 
         if cue_timing is not None:
-            has_trace = np.isfinite(traces).any(axis=1)
             timing = cue_timing.loc[has_trace].replace([np.inf, -np.inf], np.nan).median()
             add_cue_markers(ax, timing, "#45b8c5", "#ab6f27")
             if len(groups) == 1:
@@ -160,7 +181,6 @@ def render(groups, alignment, pre, post, out, *, poster=False):
             else:
                 add_cue_markers(axes[0], timing, COLORS[i][0], COLORS[i][0], f"{label} ")
 
-    cue_aligned = alignment == "cue-onset"
     for ax in axes:
         if poster:
             ax.set_xticks(np.arange(math.ceil(-pre), math.floor(post) + 1))
@@ -173,12 +193,16 @@ def render(groups, alignment, pre, post, out, *, poster=False):
             ax.legend(frameon=False, fontsize=9)
         ax.spines[["top", "right"]].set_visible(False)
         ax.set(xlim=(-pre, post), xlabel="Time from cue onset (s)" if cue_aligned else "Time from event (s)")
-    fig.suptitle(f"0 s = {ALIGNMENTS[alignment]}  |  mean ± SEM across trials", fontsize=11)
+    baseline_note = f"  |  session baseline: −{CUE_BASELINE_S} to 0 s" if cue_aligned else ""
+    fig.suptitle(f"0 s = {ALIGNMENTS[alignment]}  |  mean ± SEM across trials{baseline_note}", fontsize=11)
     out.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out.with_suffix(".png"), dpi=220)
     fig.savefig(out.with_suffix(".pdf"))
     plt.close(fig)
-    pd.concat(curves, ignore_index=True).to_csv(out.with_suffix(".csv"), index=False, float_format="%.9g")
+    results = pd.concat(curves, ignore_index=True)
+    if cue_aligned:
+        results["session_baseline_dff_percent"] = results.group.map(baselines)
+    results.to_csv(out.with_suffix(".csv"), index=False, float_format="%.9g")
 
 
 def main():
