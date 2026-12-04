@@ -26,6 +26,7 @@ COLORS = (("#0873c8", "#3397dc", "#75bce9"), ("#008475", "#24a997", "#68c9bc"))
 CUE_BASELINE_S = 2
 LICK_BIN_S = .5
 LICK_BAR_COLOR = "#74B7E5"
+FIGURE_SIZE = (5, 6)
 
 
 def load_recording(path):
@@ -178,7 +179,7 @@ def render_lick_histograms(groups, alignment, pre, post, out):
     peak = max(histogram.licks_per_trial.max() for _, histogram, _ in sessions)
     out.parent.mkdir(parents=True, exist_ok=True)
     for i, (label, histogram, timing) in enumerate(sessions):
-        fig, ax = plt.subplots(figsize=(7, 3.9), layout="constrained")
+        fig, ax = plt.subplots(figsize=FIGURE_SIZE, layout="constrained")
         ax.bar(histogram.bin_start_s + LICK_BIN_S / 2, histogram.licks_per_trial,
                width=LICK_BIN_S * .94, color=LICK_BAR_COLOR)
         if timing is not None:
@@ -220,11 +221,11 @@ def render(groups, alignment, pre, post, out, *, poster=False, overlay=False, ze
         raise ValueError("Time window must span at least one sample interval")
 
     panel_count = 1 if overlay else len(groups) + 1
-    figsize = (7, 3.9) if overlay else (4.3 * panel_count, 3.6)
-    fig, grid = plt.subplots(1, panel_count, figsize=figsize, squeeze=False,
-                             sharey=True, layout="constrained")
-    axes = grid[0]
-    axes[0].set(title="Session comparison" if overlay else "All trials", ylabel=r"$\Delta F/F$ (%)")
+    fig, grid = plt.subplots(panel_count, 1, figsize=FIGURE_SIZE, squeeze=False,
+                             sharex=True, sharey=True, layout="constrained")
+    axes = grid[:, 0]
+    axes[0].set_title("Session comparison" if overlay else "All trials")
+    fig.supylabel(r"$\Delta F/F$ (%)")
     overlay_colors = plt.get_cmap("tab10" if len(groups) <= 10 else "tab20").colors
     curves = []
     baselines = {}
@@ -280,9 +281,10 @@ def render(groups, alignment, pre, post, out, *, poster=False, overlay=False, ze
             session_lines = [line for line in ax.lines if line.get_linestyle() == "-"] if overlay else None
             ax.legend(handles=session_lines, frameon=False, fontsize=9)
         ax.spines[["top", "right"]].set_visible(False)
-        ax.set(xlim=(-pre, post), xlabel="Time from cue onset (s)" if cue_aligned else "Time from event (s)")
+        ax.set_xlim(-pre, post)
+    axes[-1].set_xlabel("Time from cue onset (s)" if cue_aligned else "Time from event (s)")
     baseline_note = f"  |  session baseline {baseline_label}" if cue_aligned else ""
-    fig.suptitle(f"0 s = {ALIGNMENTS[alignment]}  |  mean ± SEM across trials{baseline_note}", fontsize=11)
+    fig.suptitle(f"0 s = {ALIGNMENTS[alignment]}\nMean ± SEM across trials{baseline_note}", fontsize=10)
     out.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out.with_suffix(".png"), dpi=220)
     fig.savefig(out.with_suffix(".pdf"))
