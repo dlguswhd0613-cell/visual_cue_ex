@@ -111,18 +111,22 @@ def add_curve(ax, time, traces, label, color):
                          "n_trials_at_time": n, "n_trials_total": total})
 
 
-def add_cue_markers(ax, timing, cue_color, reward_color, prefix=""):
+def add_cue_markers(ax, timing, cue_color, reward_color, prefix="", *, poster=False):
     cue_end = timing["cue_end_s"]
     reward = timing["reward_s"]
     if np.isfinite(cue_end):
         ax.axvspan(0, cue_end, color=cue_color, alpha=.14, linewidth=0, zorder=0,
                    label=f"{prefix}Cue (median {cue_end:.2f} s)")
     if np.isfinite(reward):
-        ax.axvline(reward, color=reward_color, linestyle="--", linewidth=1.35,
-                   label=f"{prefix}Reward (median {reward:.2f} s)")
+        if poster:
+            ax.plot(reward, .97, marker="v", markersize=5, linestyle="none", color=reward_color,
+                    transform=ax.get_xaxis_transform())
+        else:
+            ax.axvline(reward, color=reward_color, linestyle="--", linewidth=1.35,
+                       label=f"{prefix}Reward (median {reward:.2f} s)")
 
 
-def render(groups, alignment, pre, post, out):
+def render(groups, alignment, pre, post, out, *, poster=False):
     recordings = [(label, path, *load_recording(path)) for label, path in groups]
     # Native rate for one file; use the slower sampling grid when comparing two files.
     dt = max(recording[-1] for recording in recordings)
@@ -154,18 +158,24 @@ def render(groups, alignment, pre, post, out):
         if cue_timing is not None:
             has_trace = np.isfinite(traces).any(axis=1)
             timing = cue_timing.loc[has_trace].replace([np.inf, -np.inf], np.nan).median()
-            add_cue_markers(ax, timing, "#45b8c5", "#ab6f27")
+            add_cue_markers(ax, timing, "#45b8c5", "#ab6f27", poster=poster)
             if len(groups) == 1:
-                add_cue_markers(axes[0], timing, "#45b8c5", "#ab6f27")
+                add_cue_markers(axes[0], timing, "#45b8c5", "#ab6f27", poster=poster)
             else:
-                add_cue_markers(axes[0], timing, COLORS[i][0], COLORS[i][0], f"{label} ")
+                add_cue_markers(axes[0], timing, COLORS[i][0], COLORS[i][0], f"{label} ", poster=poster)
 
     cue_aligned = alignment == "cue-onset"
     for ax in axes:
-        ax.axvline(0, color="#555555", linestyle=":" if cue_aligned else "--", linewidth=1, zorder=1)
-        ax.axhline(0, color="#aaaaaa", linestyle=":", linewidth=.8, zorder=0)
+        if poster:
+            ax.set_xticks(np.arange(math.ceil(-pre), math.floor(post) + 1))
+            ax.set_yticks(range(-1, 7))
+            ax.set_ylim(-1, 6)
+            ax.grid(False)
+        else:
+            ax.axvline(0, color="#555555", linestyle=":" if cue_aligned else "--", linewidth=1, zorder=1)
+            ax.axhline(0, color="#aaaaaa", linestyle=":", linewidth=.8, zorder=0)
+            ax.legend(frameon=False, fontsize=9)
         ax.spines[["top", "right"]].set_visible(False)
-        ax.legend(frameon=False, fontsize=9)
         ax.set(xlim=(-pre, post), xlabel="Time from cue onset (s)" if cue_aligned else "Time from event (s)")
     fig.suptitle(f"0 s = {ALIGNMENTS[alignment]}  |  mean ± SEM across trials", fontsize=11)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -181,16 +191,21 @@ def main():
                         help="Repeat for an optional second data set")
     parser.add_argument("--align", choices=ALIGNMENTS, default="end-lick",
                         help="cue-onset and reward modes read trial_summary.csv beside each input file")
-    parser.add_argument("--pre", type=float, default=5, help="Seconds before event (default: 5)")
-    parser.add_argument("--post", type=float, default=10, help="Seconds after event (default: 10)")
+    parser.add_argument("--pre", type=float, help="Seconds before event (default: 5, or 2 for poster)")
+    parser.add_argument("--post", type=float, help="Seconds after event (default: 10, or 7 for poster)")
+    parser.add_argument("--poster", action="store_true",
+                        help="Use 1 s ticks, fix the y-axis to -1..6, and omit legends and reference lines")
     parser.add_argument("--out", type=Path, default=Path("event_average"), help="Output filename prefix")
     args = parser.parse_args()
     if len(args.group) > 2 or len({label for label, _ in args.group}) != len(args.group):
         parser.error("Provide one or two groups with distinct labels")
-    if not all(math.isfinite(value) and value > 0 for value in (args.pre, args.post)):
+    pre = args.pre if args.pre is not None else (2 if args.poster else 5)
+    post = args.post if args.post is not None else (7 if args.poster else 10)
+    if not all(math.isfinite(value) and value > 0 for value in (pre, post)):
         parser.error("--pre and --post must be positive finite durations")
     try:
-        render([(label, Path(path)) for label, path in args.group], args.align, args.pre, args.post, args.out)
+        render([(label, Path(path)) for label, path in args.group], args.align, pre, post, args.out,
+               poster=args.poster)
     except (ValueError, OSError) as error:
         parser.exit(1, f"{error}\n")
 
